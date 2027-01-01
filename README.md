@@ -1,214 +1,89 @@
-# Early-Warnings-in-Higher-Education 🎓
+# Early Warnings in Higher Education
 
-Predicts STEM student outcomes (Dropout / Enrolled / Graduate) to flag at-risk students early. Trains Logistic Regression and Decision Tree models, evaluates them with confusion matrices and SHAP feature importance, and serves an interactive risk predictor via Streamlit.
+An AI4ALL Ignite project comparing how well Logistic Regression and a Decision Tree classify students as **Dropout**, **Enrolled** or **Graduate** using information available at two points in their first year. The Streamlit app lets you edit a sample, compare model scores and inspect confusion matrices and feature importance.
 
-[![Stars](https://img.shields.io/github/stars/Rishab-rt/Early-Warnings-in-Higher-Education?style=flat-square)](https://github.com/Rishab-rt/Early-Warnings-in-Higher-Education/stargazers)
-[![Forks](https://img.shields.io/github/forks/Rishab-rt/Early-Warnings-in-Higher-Education?style=flat-square)](https://github.com/Rishab-rt/Early-Warnings-in-Higher-Education/forks)
+**Educational use only. Never use these predictions to make consequential decisions about students.**
 
-## Table of Contents 📚
+## Run locally
 
-- [Project Overview](#project-overview)
-- [Features](#features-✨)
-- [Tech Stack](#tech-stack-💻)
-- [Installation](#installation--)
-- [Usage](#usage-🚀)
-- [Project Structure](#project-structure-📂)
-- [Contributing](#contributing--)
-- [License](#license-📄)
-- [Important Links](#important-links-🔗)
-- [Footer](#footer-✨)
+From the repository root, use Python 3.12 or 3.13. The development requirements include the runtime packages.
 
-## Project Overview 📝
-
-This project aims to predict the academic success and potential dropout risks of STEM students. By analyzing various student demographic and academic performance indicators, it trains machine learning models to forecast whether a student is likely to drop out, remain enrolled, or graduate. The system provides an interactive Streamlit application for exploring the data, auditing data quality, and predicting individual student outcomes. It also includes a robust evaluation of the models using confusion matrices and SHAP feature importance, with a special focus on an 'early warning' system using only first-semester data.
-
-## Features ✨
-
-- **Student Outcome Prediction:** Predicts student status (Dropout, Enrolled, Graduate) using Logistic Regression and Decision Tree models.
-- **Early Warning System:** Identifies at-risk students based on first-semester academic performance.
-- **Interactive Streamlit Dashboard:** Provides an intuitive interface for data exploration, auditing, and risk prediction.
-- **Data Auditing & Cleaning:** Implements comprehensive data quality checks and cleaning procedures.
-- **Model Evaluation:** Detailed analysis of model performance using classification reports, confusion matrices, and SHAP feature importance.
-- **Containerization:** Docker support for easy deployment and reproducibility.
-- **Feature Engineering:** Creates new features from existing data to improve model performance (e.g., approval ratios, grade deltas).
-
-## Tech Stack 💻
-
-- **Languages:** Python
-- **Frameworks/Libraries:**
-  - Streamlit: For building the interactive web application.
-  - Scikit-learn: For machine learning model training and evaluation.
-  - Pandas: For data manipulation and analysis.
-  - NumPy: For numerical operations.
-  - Matplotlib & Seaborn: For data visualization.
-  - Joblib: For saving and loading trained models.
-  - SHAP: For model interpretability and feature importance analysis.
-- **Containerization:** Docker
-
-## Installation 🛠️
-
-**Prerequisites:**
-- Python 3.10+ recommended.
-
-**Steps:**
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/Rishab-rt/Early-Warnings-in-Higher-Education.git
-   cd Early-Warnings-in-Higher-Education
-   ```
-
-2. **Set up a virtual environment (recommended):**
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate   # On Windows use: .venv\Scripts\activate
-   ```
-
-3. **Install dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Train the models (required before running app/evaluation):**
-   The `.pkl` model artifacts are gitignored. You need to train them locally.
-   ```bash
-   python model.py
-   ```
-   This will create `logistic_model.pkl`, `decision_tree_model.pkl`, and `scaler.pkl` in the root directory.
-
-## Usage 🚀
-
-### Running the Streamlit Application 🏃
-
-After setting up and training the models, you can launch the interactive Streamlit application:
-
-```bash
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pip check
+python audit_data.py
+python -m pytest -q
+python model.py
+python evaluate.py
 streamlit run app.py
 ```
 
-This will open the application in your browser, allowing you to:
-- **Data Overview:** Explore Exploratory Data Analysis (EDA) and visualize relationships between student attributes and outcomes.
-- **Data Audit:** Review the data cleaning process, check for issues like missing values, duplicates, and class imbalance.
-- **Risk Predictor:** Input student metrics to get a predicted outcome probability using the trained Logistic Regression model.
-- **Model Evaluation:** Understand the model's performance and the key factors influencing predictions through SHAP importance plots and confusion matrices.
+Alternatively, run `docker compose up --build` and open [localhost:8501](http://localhost:8501). The image trains and evaluates during the build. See [Deployment](DEPLOYMENT.md) for troubleshooting.
 
-### Running Evaluation Scripts 📊
+## What changes after semester two?
 
-To generate detailed performance reports and visualizations (confusion matrices, SHAP plots), run:
+Early warning uses 24 enrollment fields and six first-semester measurements. Full information adds six second-semester measurements and gives a retrospective comparison. Both modes classify status at the normal end of the degree. Enrolled means the student was still enrolled at that point.
 
-```bash
-python evaluate.py
-```
+On the same 885 historical test rows, early Logistic Regression identified **195 of 284 dropouts**, three fewer than its full counterpart. The early tree identified **189**, eight fewer than its full counterpart. The early tree raised fewer false alerts than early Logistic Regression (53 versus 61) and missed six more dropouts.
 
-This script will output classification reports to the console and save plots to the `plots/` directory.
+| Cutoff | Model | CV macro-F1 ± SD | Test macro-F1 | Accuracy | Balanced accuracy | Dropout precision | Dropout recall | Enrolled recall |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Early | Logistic Regression | 66.17 ± 1.90 | 63.66 | 67.68 | 64.36 | 76.17 | 68.66 | 51.57 |
+| Early | Decision Tree | 63.85 ± 2.12 | 63.80 | 67.23 | 64.88 | 78.10 | 66.55 | 56.60 |
+| Full | Logistic Regression | 70.04 ± 1.47 | 66.00 | 69.94 | 66.94 | 77.34 | 69.72 | 55.97 |
+| Full | Decision Tree | 67.24 ± 0.75 | 68.35 | 71.86 | 69.52 | 82.08 | 69.37 | 62.26 |
 
-### Data Auditing Script 🧐
+All values are percentages. CV shows five training-fold scores summarized by their mean and population standard deviation. Other columns use the held-out rows. **Earlier development already examined the test split.** The results support paired comparisons on this dataset and may overstate performance on new cohorts.
 
-To run a quick audit of the data cleaning process and print a report to the console:
+### Comparison with the original code
 
-```bash
-python audit_data.py
-```
+We replayed the [original revision](https://github.com/DineshM4/Early-Warnings-in-Higher-Education/tree/3febad4) and two earlier commits on the same split. Changes below are percentage points calculated before rounding.
 
-### Docker Usage 🐳
+| Model | Original accuracy → current | Change in macro-F1 | Missed dropouts, original → current |
+|---|---:|---:|---:|
+| Early Logistic Regression | 70.28% → 67.68% | −2.85 | 89 → 89 |
+| Full Logistic Regression | 74.69% → 69.94% | −4.76 | 82 → 86 |
+| Full Decision Tree | 71.64% → 71.86% | +0.35 | 87 → 87 |
 
-To build and run the application using Docker:
+The original code had no early tree. The historical 74.7% accuracy reproduces for full Logistic Regression. Balancing alone raised **Enrolled recall** from 33.33% to 64.15% for Logistic Regression and from 33.96% to 59.75% for the tree. Both detected fewer dropouts after that change. [The baseline audit](PLAN.md#2-existing-repository-and-measured-baseline) includes the per-class results, matrices and environment details.
 
-1. **Build the Docker image:**
-   ```bash
-   docker build -t early-warnings-app .
-   ```
+## How evaluation works
 
-2. **Run the Docker container:**
-   ```bash
-   docker run -p 8501:8501 early-warnings-app
-   ```
-   The application will be accessible at `http://localhost:8501`.
+1. **Load and split.** `data_quality.py` normalizes headers and labels, validates numeric input and removes exact duplicates. `model.py` uses a stratified 80/20 split with seed 42. All experiments reuse five shuffled, stratified folds on the 3,539 training rows.
+2. **Build features.** `features.py` selects named raw fields before deriving approved units divided by enrolled units. Zero enrollment gives zero when both counts are known. Missing operands stay missing for imputation. Only Full computes the second grade minus the first. Every fold fits its own median and most-frequent imputers and encoder. Unknown categories are ignored. Only Logistic Regression uses standardization.
+3. **Select and freeze.** The [experiment matrix](PLAN.md#9-benchmark-and-experiment-matrix) compares 32 combinations across cutoffs and families. The primary metric is macro-F1 because each class contributes equally and both false positives and missed cases matter. Logistic Regression uses L-BFGS, L2 regularization (`alpha=1`) and at most 1,000 iterations. The Gini tree has maximum depth 5. Both use seed 42.
+4. **Evaluate.** For each family, compare balanced and unweighted candidates with all nine nominal fields one-hot encoded. Choose by early CV macro-F1 and carry that weighting into Full for a matched comparison. Both families selected balanced weights. Refit four pipelines on all training rows. `evaluate.py` reloads them without refitting, verifies the split and generates test metrics and explanations.
 
-Alternatively, use `docker-compose`:
+### What the controlled comparisons showed
 
-```bash
-docker-compose up --build
-```
+Mean changes in training-fold macro-F1, in percentage points. Each row changes one factor relative to its specified control.
 
-## Project Structure 📂
+| Change | Early logistic | Early tree | Full logistic | Full tree |
+|---|---:|---:|---:|---:|
+| Balance classes on original codes (B − A) | +5.09 | +2.87 | +2.73 | +2.42 |
+| Add available ratios (C − B) | −0.01 | +1.48 | −0.05 | +0.38 |
+| Add grade delta alone (D − B) | — | — | +0.03 | −0.06 |
+| Encode marital status and course (F − B) | +0.59 | +0.63 | +0.62 | −0.22 |
+| Expand two encoded fields to nine with engineered features (H − G) | −1.39 | +0.66 | −1.26 | +0.16 |
 
-```
-Early-Warnings-in-Higher-Education/
-├── data/
-│   └── data.csv
-├── plots/
-├── .streamlit/
-│   └── config.toml
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-├── README.md
-├── app.py
-├── audit_data.py
-├── data_quality.py
-├── evaluate.py
-├── model.py
-└── DEPLOYMENT.md
-```
+The two-field recipe scored higher for Logistic Regression. The preselected candidates encode all nominal fields to avoid imposing numerical order on occupation, qualification and other identifiers. This choice cost predictive performance for Logistic Regression. The full LR validation accuracy changed from 74.40% to 75.36% when adding the two encoded fields to the engineered inputs, then fell to 74.17% with broader encoding. These results do not establish the cause of the decline.
 
-- `data/`: Contains the raw dataset.
-- `plots/`: Generated visualizations (confusion matrices, SHAP plots).
-- `.streamlit/`: Streamlit configuration files.
-- `Dockerfile`: Instructions for building the Docker image.
-- `docker-compose.yml`: Docker Compose configuration for running the app.
-- `requirements.txt`: Project dependencies.
-- `app.py`: The main Streamlit application file.
-- `audit_data.py`: Script for running data quality checks.
-- `data_quality.py`: Core data loading, cleaning, and auditing functions.
-- `evaluate.py`: Script for model evaluation and generating plots.
-- `model.py`: Script for training and saving the machine learning models.
-- `DEPLOYMENT.md`: (Currently empty) Potentially for deployment instructions.
+## Artifacts and interpretation
 
-## How to use 🤔
+Training writes four complete joblib pipelines, `cv.json` and a versioned environment and file manifest under `artifacts/`. Evaluation adds `metrics.json` with all class metrics, weighted F1, confusion matrices and SHAP rankings, plus 12 charts under `artifacts/plots/`. Pass the same `--output DIRECTORY` to both scripts to compare independent runs. Streamlit reads the default directory.
 
-This project is designed to help educational institutions proactively identify students who may be at risk of dropping out. By leveraging historical student data, the system provides:
+The leading mean absolute SHAP feature for Logistic Regression shifts from first- to second-semester approved units. For the tree the leading feature shifts from the first to the second approval ratio. Linear SHAP explains class decision scores and Tree SHAP explains class probabilities. Compare ranks within a family. These associations cannot show that changing a feature would change a student's outcome.
 
-1.  **Predictive Insights:** Forecasts the likelihood of a student graduating, remaining enrolled, or dropping out based on their academic and demographic profile.
-2.  **Early Intervention:** The 'Early Warning System' feature allows institutions to identify students in need of support early in their academic journey (using only first-semester data).
-3.  **Data-Driven Decisions:** Provides tools for understanding data quality, the factors influencing student success, and the performance of predictive models.
-4.  **Interactive Exploration:** The Streamlit dashboard enables users to explore the data, test hypothetical student scenarios, and understand model predictions visually.
+## Data and limitations
 
-**Real-world Use Case:**
-An academic advisor can use the **Risk Predictor** in the Streamlit app to input the details of a struggling student. The application will output the probabilities of different outcomes, helping the advisor understand the severity of the risk and tailor interventions. For example, if a student has a high probability of dropping out, the advisor can then reach out with targeted academic support, counseling, or financial aid information.
+The checked-in [UCI dataset](https://doi.org/10.24432/C5MC89) comes from Realinho, Vieira Martins, Machado and Baptista (2021), *Predict Students' Dropout and Academic Success*, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It covers multiple degree programs at one Portuguese institution. The audit found 4,424 rows, 36 predictors, no missing cells and no duplicate records. Graduate accounts for 2,209 rows, Dropout for 1,421 and Enrolled for 794.
 
-## Contributing 🤝
+The [source's feature groups](https://valoriza.ipportalegre.pt/piaes/features-info-stats.html) treat socioeconomic and macroeconomic fields as enrollment information. Individual observation dates and exit dates are unavailable, so actual intervention lead time is unknown. Some students may already have left by a cutoff. Scores are uncalibrated, examples can include training rows and sensitive fields may reflect inequities. Performance across institutions, cohorts and demographic groups remains unverified.
 
-Contributions are welcome! Please follow these steps:
+## Team and fork contributions
 
-1.  Fork the repository.
-2.  Create a new branch for your feature (`git checkout -b feature/AmazingFeature`).
-3.  Commit your changes (`git commit -m 'Add some AmazingFeature'`).
-4.  Push to the branch (`git push origin feature/AmazingFeature`).
-5.  Open a Pull Request.
+The [original AI4ALL Ignite project](https://github.com/Rishab-rt/Early-Warnings-in-Higher-Education) includes work by Rishab / Rishab-rt, Dinesh Kumar Madasamy, Karthik Voruganti, Wilcy Victoria Lora, Sai Srujana Sri Vangapandu, Nola Olaniyi and Joshua Felipe Shields. The original repository has no explicit code license.
 
-Please ensure your code adheres to the project's style and includes tests where applicable.
-
-## License 📄
-
-This project is not explicitly licensed. Please refer to the repository for details.
-
-## Important Links 🔗
-
-- **Repository:** [Early-Warnings-in-Higher-Education](https://github.com/Rishab-rt/Early-Warnings-in-Higher-Education)
-
-## Footer ✨
-
-Developed with ❤️ by Rishab-rt.
-
-**Repository:** [Early-Warnings-in-Higher-Education](https://github.com/Rishab-rt/Early-Warnings-in-Higher-Education)
-
-**Author:** Rishab-rt
-
-**Contact:** [Contact the Author](mailto:your_email@example.com) (Replace with actual contact if available)
-
---- 
-
-*Feel free to ⭐ star, 🍴 fork, and 📣 raise issues on the repository!* 
-
-
----
+Dinesh's earlier contributions include confusion matrices and SHAP, class weighting, and curricular and categorical features. This DineshM4 fork adds fold-specific pipelines, explicit prediction cutoffs, controlled comparisons, the early tree, consistent sample editing, verified artifacts, regression tests and CI. The [approved plan](PLAN.md) records the pre-implementation audit and decisions.

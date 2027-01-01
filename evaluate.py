@@ -1,204 +1,135 @@
-import os
-import joblib
+"""Score frozen pipelines on the historical holdout and render matching charts."""
+
+import argparse
+import json
+from pathlib import Path
+
 import matplotlib.pyplot as plt
+import numpy as np
 import shap
-from sklearn.linear_model import LogisticRegression
-from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import (
-    accuracy_score,
-    classification_report,
-    confusion_matrix,
-    ConfusionMatrixDisplay,
+from sklearn.metrics import ConfusionMatrixDisplay
+from threadpoolctl import threadpool_limits
+
+from data_quality import CLASS_NAMES
+from features import TERMS, project
+from model import (
+    ARTIFACTS, FAMILIES, SEED, checked_file, digest, load, load_pipeline,
+    matrices, positions_digest, read_manifest, scores, write_json,
 )
-from model import load
-
-# Must match the target_map ordering in model.py (Dropout=0, Enrolled=1, Graduate=2)
-CLASS_NAMES = ['Dropout', 'Enrolled', 'Graduate']
-
-# All generated figures are written here (regenerable, so kept out of git).
-PLOTS_DIR = 'plots'
 
 
-def load_artifacts():
-    """Load the models and scaler produced by model.py."""
-    logistic_model = joblib.load('logistic_model.pkl')
-    scaler = joblib.load('scaler.pkl')
-    decision_tree_model = joblib.load('decision_tree_model.pkl')
-    return logistic_model, scaler, decision_tree_model
-
-
-def save_confusion_heatmap(cm, title, out_file, values_format=None):
-    """Render a single confusion matrix as a labelled heatmap and save it."""
-    disp = ConfusionMatrixDisplay(
-        confusion_matrix=cm, display_labels=CLASS_NAMES)
-    fig, ax = plt.subplots(figsize=(6, 5))
-    disp.plot(ax=ax, cmap='Blues', colorbar=False, values_format=values_format)
-    ax.set_title(title)
-    fig.tight_layout()
-    fig.savefig(out_file, dpi=150)
+def save_confusion_heatmap(cm, title, out_file, normalized=False):
+    fig, ax = plt.subplots(figsize=(6, 5), layout="constrained")
+    disp = ConfusionMatrixDisplay(np.asarray(cm), display_labels=CLASS_NAMES)
+    disp.plot(ax=ax, cmap="Blues", colorbar=False, values_format=".1%" if normalized else "d",
+              im_kw={"vmin": 0, "vmax": 1} if normalized else {})
+    ax.set_title(title + ("\nShare of each actual class" if normalized else "\nStudent counts"))
+    fig.savefig(out_file, dpi=140, bbox_inches="tight")
     plt.close(fig)
-    print(f"Saved heatmap -> {out_file}")
 
 
-def confusion_matrix_analysis(name, y_true, preds):
-    """Print the classification report and save raw + normalized matrices."""
-    print(f"\n=== {name}: Confusion Matrix Analysis ===")
-    print(classification_report(y_true, preds, target_names=CLASS_NAMES))
-    slug = name.lower().replace(' ', '_')
+def multiclass_values(values, shape):
+    if isinstance(values, list):
+        values = np.stack(values, axis=-1)
+    if values.shape != (*shape, len(CLASS_NAMES)):
+        raise ValueError(f"Unexpected SHAP dimensions: {values.shape}")
+    return values
 
-    # Raw counts: rows = true class, columns = predicted class.
-    cm = confusion_matrix(y_true, preds)
-    print("Confusion matrix (rows = actual, cols = predicted):")
-    print(cm)
-    save_confusion_heatmap(
-        cm,
-        f"{name} - Confusion Matrix",
-        os.path.join(PLOTS_DIR, f"confusion_matrix_{slug}.png"),
+
+def explain(pipeline, train, test):
+    """Use estimator-space values and check reconstruction before reporting ranks."""
+    transform, model = pipeline[:-1], pipeline[-1]
+    names = transform.get_feature_names_out()
+    X = transform.transform(test)
+    if "scale" in pipeline.named_steps:
+        background = train.sample(n=min(100, len(train)), random_state=SEED)
+        explainer = shap.LinearExplainer(model, transform.transform(background))
+        outputs = model.decision_function(X)
+        units = "class decision score"
+    else:
+        explainer = shap.TreeExplainer(model)
+        outputs = model.predict_proba(X)
+        units = "class probability"
+    values = multiclass_values(explainer.shap_values(X), X.shape)
+    np.testing.assert_allclose(
+        values.sum(axis=1) + explainer.expected_value, outputs, atol=1e-6, rtol=1e-5
     )
-
-    # Normalized by true class: each row sums to 1, so the diagonal = per-class recall.
-    cm_norm = confusion_matrix(y_true, preds, normalize='true')
-    print("Normalized confusion matrix (row-wise, diagonal = recall):")
-    print(cm_norm.round(2))
-    save_confusion_heatmap(
-        cm_norm,
-        f"{name} - Normalized Confusion Matrix (recall)",
-        os.path.join(PLOTS_DIR, f"confusion_matrix_{slug}_normalized.png"),
-        values_format='.2f',
-    )
-
-
-def _as_class_list(shap_values):
-    """Normalize SHAP output to a list of (n_samples, n_features) arrays, one per class.
-
-    Different SHAP versions return either a list-per-class or a single
-    (n_samples, n_features, n_classes) array, so we handle both.
-    """
-    if isinstance(shap_values, list):
-        return shap_values
-    if hasattr(shap_values, 'ndim') and shap_values.ndim == 3:
-        return [shap_values[:, :, i] for i in range(shap_values.shape[2])]
-    return shap_values
-
-
-def shap_summary(name, explainer, X, feature_names):
-    """Compute SHAP values and save a global feature-importance bar plot."""
-    print(f"\n=== {name}: SHAP Feature Importance ===")
-
-    shap_values = _as_class_list(explainer.shap_values(X))
-
-    fig = plt.figure()
-    shap.summary_plot(
-        shap_values, X,
-        feature_names=feature_names,
-        class_names=CLASS_NAMES,
-        plot_type='bar',
-        show=False,
-    )
-    plt.title(f"{name} - SHAP Feature Importance")
-    plt.tight_layout()
-
-    slug = name.lower().replace(' ', '_')
-    out_file = os.path.join(PLOTS_DIR, f"shap_importance_{slug}.png")
-    fig.savefig(out_file, dpi=150)
-    plt.close(fig)
-    print(f"Saved SHAP summary -> {out_file}")
-
-
-def shap_analysis(logistic_model, decision_tree_model, scaler, X_train, X_test, X_test_scaled):
-    """Global SHAP feature importance for both saved models."""
-    feature_names = list(X_train.columns)
-
-    # Linear model: explained on scaled features, with training data as the background.
-    X_train_scaled = scaler.transform(X_train)
-    lr_explainer = shap.LinearExplainer(logistic_model, X_train_scaled)
-    shap_summary("Logistic Regression", lr_explainer,
-                 X_test_scaled, feature_names)
-
-    # Tree model: exact TreeExplainer on the raw (unscaled) features.
-    dt_explainer = shap.TreeExplainer(decision_tree_model)
-    shap_summary("Decision Tree", dt_explainer, X_test, feature_names)
-
-
-def early_warning_analysis(X_train, X_test, y_train, y_test):
-    """Train a Logistic Regression on first-semester-only features.
-
-    Drops every '2nd sem' column so the model only sees information a school
-    actually has partway through year one -- a true 'early warning' test.
-    """
-    print("\n########## EARLY-WARNING (1st-semester-only) ##########")
-
-    # Drop anything derived from 2nd-semester data. 'grade delta' has no
-    # '2nd sem' substring but is computed from it, so exclude it explicitly.
-    def _is_second_sem(col):
-        return '2nd sem' in col or col == 'grade delta'
-
-    early_cols = [c for c in X_train.columns if not _is_second_sem(c)]
-    dropped = [c for c in X_train.columns if _is_second_sem(c)]
-    print(
-        f"Using {len(early_cols)} features; dropped {len(dropped)} second-semester features.")
-
-    X_train_e = X_train[early_cols]
-    X_test_e = X_test[early_cols]
-
-    # Same recipe as the deployed Logistic Regression: scale, then fit.
-    scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train_e)
-    X_test_scaled = scaler.transform(X_test_e)
-
-    # Match the deployed model: balance class weights so the minority Enrolled
-    # class isn't sacrificed for accuracy (lifts its confusion-matrix recall).
-    model = LogisticRegression(
-        max_iter=1000, random_state=42, class_weight='balanced')
-    model.fit(X_train_scaled, y_train)
-    preds = model.predict(X_test_scaled)
-
-    accuracy = accuracy_score(y_test, preds)
-    print(f"Early-warning accuracy: {accuracy:.4f} ({accuracy * 100:.2f}%)")
-    print(classification_report(y_test, preds, target_names=CLASS_NAMES))
-
-    # Normalized confusion matrix (diagonal = per-class recall).
-    cm_norm = confusion_matrix(y_test, preds, normalize='true')
-    print("Normalized confusion matrix (row-wise, diagonal = recall):")
-    print(cm_norm.round(2))
-    save_confusion_heatmap(
-        cm_norm,
-        "Early Warning (1st sem) - Normalized Confusion Matrix",
-        os.path.join(
-            PLOTS_DIR, "confusion_matrix_early_warning_normalized.png"),
-        values_format='.2f',
-    )
-
-    # Which early features drive the prediction?
-    explainer = shap.LinearExplainer(model, X_train_scaled)
-    shap_summary("Early Warning", explainer, X_test_scaled, early_cols)
-
-
-def main():
-    os.makedirs(PLOTS_DIR, exist_ok=True)
-
-    # Reuse the exact same split as training (random_state=42, stratified).
-    X_train, X_test, y_train, y_test = load()
-    logistic_model, scaler, decision_tree_model = load_artifacts()
-    print(f"Loaded models and test set ({X_test.shape[0]} students).")
-
-    # Each model expects features the same way it was trained:
-    # Logistic Regression -> scaled, Decision Tree -> raw.
-    X_test_scaled = scaler.transform(X_test)
-    predictions = {
-        "Logistic Regression": logistic_model.predict(X_test_scaled),
-        "Decision Tree": decision_tree_model.predict(X_test),
+    importance = np.abs(values).mean(axis=0)
+    order = np.argsort(-importance.mean(axis=1), kind="stable")[:12]
+    return {
+        "units": units,
+        "features": [names[i].removesuffix(".0") for i in order],
+        "mean_absolute_shap": importance[order].tolist(),
     }
 
-    for name, preds in predictions.items():
-        confusion_matrix_analysis(name, y_test, preds)
 
-    shap_analysis(logistic_model, decision_tree_model,
-                  scaler, X_train, X_test, X_test_scaled)
+def save_importance(summary, title, path):
+    names = [name.replace("Curricular units ", "") for name in summary["features"]]
+    values = np.array(summary["mean_absolute_shap"])
+    fig, ax = plt.subplots(figsize=(8, 5.5), layout="constrained")
+    offsets = np.zeros(len(names))
+    colors = ("#B04932", "#4879AB", "#167B6F")
+    for label, data, color in zip(CLASS_NAMES, values.T, colors, strict=True):
+        ax.barh(names, data, left=offsets, label=label, color=color, height=0.7)
+        offsets += data
+    ax.invert_yaxis()
+    ax.set_title(title + "\nTop features by mean absolute SHAP value", pad=12)
+    ax.set_xlabel(f"Sum across classes ({summary['units']} units)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=3, frameon=False)
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.savefig(path, dpi=140, bbox_inches="tight")
+    plt.close(fig)
 
-    # True early-warning test: retrain on first-semester-only features.
-    early_warning_analysis(X_train, X_test, y_train, y_test)
+
+def evaluate(directory=ARTIFACTS):
+    manifest = read_manifest(directory)
+    cv = json.loads(checked_file(directory, "cv.json", manifest["cv_sha256"]).read_text())
+    train, test, _, y = load()
+    split = manifest["split"]
+    if (split != cv["split"] or positions_digest(train.index) != split["train"]
+            or positions_digest(test.index) != split["test"]):
+        raise ValueError("Training and evaluation partitions differ")
+    plots = directory / "plots"
+    plots.mkdir(exist_ok=True)
+    results = {"classes": CLASS_NAMES, "test_size": len(y), "models": {}}
+    plot_hashes = {}
+    for mode in TERMS:
+        inputs = project(test, mode)
+        for family, label in FAMILIES.items():
+            key = f"{mode}_{family}"
+            info = manifest["models"][key]
+            pipeline = load_pipeline(directory, key, manifest)
+            predictions = pipeline.predict(inputs)
+            run = cv["experiments"][key]["runs"][info["recipe"]]
+            report = {
+                "recipe": info["recipe"],
+                "cv": run["summary"],
+                "scores": scores(y, predictions),
+                **matrices(y, predictions),
+                "importance": explain(pipeline, project(train, mode), inputs),
+            }
+            results["models"][key] = report
+            title = f"{mode.title()} · {label}"
+            for kind in ("counts", "normalized", "importance"):
+                path = plots / f"{key}_{kind}.png"
+                if kind == "importance":
+                    save_importance(report[kind], title, path)
+                else:
+                    save_confusion_heatmap(report[kind], title, path, kind == "normalized")
+                plot_hashes[path.name] = digest(path)
+            print(title, {k: round(v, 4) for k, v in report["scores"].items()})
+            print(np.array(report["counts"]))
+    write_json(directory / "metrics.json", results)
+    manifest["evaluation"] = {
+        "metrics_sha256": digest(directory / "metrics.json"),
+        "source": digest(__file__),
+        "plots": plot_hashes,
+    }
+    write_json(directory / "manifest.json", manifest)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", default=ARTIFACTS, type=Path)
+    with threadpool_limits(limits=1):
+        evaluate(parser.parse_args().output)

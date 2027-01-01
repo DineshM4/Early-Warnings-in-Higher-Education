@@ -7,156 +7,64 @@ TARGET_COLUMN = "Target"
 TARGET_MAP = {"Dropout": 0, "Enrolled": 1, "Graduate": 2}
 CLASS_NAMES = list(TARGET_MAP.keys())
 
-# These columns store *category codes*, not quantities (e.g. Course 171 is a
-# different major than Course 17, not "10x" of it). Feeding the raw code to a
-# linear model implies a false ordering/magnitude, so we one-hot encode them.
-#
-# Only the LOW-cardinality codes are encoded. 5-fold CV showed these two lift
-# Logistic Regression from ~73.9% -> ~75.2%, while also one-hot encoding the
-# high-cardinality codes (parental occupation ~46 levels, qualifications ~30,
-# nationality ~21) explodes into hundreds of sparse columns that OVERFIT and
-# drop accuracy to ~70%. Application mode tested neutral, so it's left out.
-# Already-binary flags (Gender, Debtor, ...) and ordinal codes are left as-is.
-NOMINAL_CATEGORICAL_COLUMNS = [
-    "Marital status",
-    "Course",
-]
+
+def normalized_headers(columns):
+    headers = [str(c).strip() for c in columns]
+    if len(set(headers)) != len(headers):
+        raise ValueError("Duplicate columns after stripping whitespace")
+    return headers
 
 
 def load_raw_data(path=DATA_PATH):
-    return pd.read_csv(path, sep=";")
+    # Read the header as data before pandas can rename duplicates to e.g. Course.1.
+    options = {"sep": ";", "encoding": "utf-8-sig"}
+    start = path.tell() if hasattr(path, "tell") else None
+    header = pd.read_csv(
+        path, **options, header=None, nrows=1, dtype=str, na_filter=False
+    )
+    if start is not None:
+        path.seek(start)
+    normalized_headers(header.iloc[0])
+    return pd.read_csv(path, **options)
 
 
 def clean_data(df):
+    """Only row-local normalization and duplicate removal. Leave nulls for fitting."""
     cleaned = df.copy()
     actions = []
-
-    original_columns = list(cleaned.columns)
-    cleaned.columns = [str(column).strip() for column in cleaned.columns]
-    renamed_columns = {
-        old: new
-        for old, new in zip(original_columns, cleaned.columns)
-        if old != new
-    }
-    if renamed_columns:
-        actions.append(
-            f"Cleaned whitespace/control characters from {len(renamed_columns)} column name(s)."
-        )
-
-    if TARGET_COLUMN not in cleaned.columns:
+    headers = normalized_headers(cleaned.columns)
+    if list(cleaned.columns) != headers:
+        actions.append("Removed whitespace from column names.")
+    cleaned.columns = headers
+    if TARGET_COLUMN not in cleaned:
         raise ValueError(f"Missing required target column: {TARGET_COLUMN}")
+    target = cleaned[TARGET_COLUMN].astype("string").str.strip()
+    if target.isna().any() or target.eq("").any():
+        raise ValueError("Missing target label")
+    invalid = set(target) - set(TARGET_MAP)
+    if invalid:
+        raise ValueError(f"Unexpected target labels: {sorted(invalid)}")
+    cleaned[TARGET_COLUMN] = target
+    actions.append("Trimmed and validated target labels.")
 
-    if cleaned[TARGET_COLUMN].dtype == "object":
-        cleaned[TARGET_COLUMN] = cleaned[TARGET_COLUMN].str.strip()
-        actions.append("Trimmed whitespace from target labels.")
-
-    duplicate_count = int(cleaned.duplicated().sum())
-    if duplicate_count:
+    for col in cleaned.columns.drop(TARGET_COLUMN):
+        values = pd.to_numeric(cleaned[col], errors="coerce")
+        malformed = (cleaned[col].notna() & values.isna()) | np.isinf(values)
+        if malformed.any():
+            raise ValueError(f"{col}: {malformed.sum()} malformed numeric values")
+        cleaned[col] = values
+    duplicates = cleaned.duplicated().sum()
+    if duplicates:
         cleaned = cleaned.drop_duplicates().reset_index(drop=True)
-        actions.append(f"Removed {duplicate_count} duplicate row(s).")
-
-    invalid_targets = sorted(set(cleaned[TARGET_COLUMN].dropna()) - set(TARGET_MAP))
-    if invalid_targets:
-        raise ValueError(f"Unexpected target label(s): {invalid_targets}")
-
-    feature_columns = [column for column in cleaned.columns if column != TARGET_COLUMN]
-    non_numeric_features = cleaned[feature_columns].select_dtypes(exclude="number").columns.tolist()
-    if non_numeric_features:
-        cleaned[non_numeric_features] = cleaned[non_numeric_features].apply(
-            pd.to_numeric, errors="coerce"
-        )
-        actions.append(f"Converted {len(non_numeric_features)} feature column(s) to numeric.")
-
-    missing_by_feature = cleaned[feature_columns].isna().sum()
-    missing_feature_columns = missing_by_feature[missing_by_feature > 0]
-    if not missing_feature_columns.empty:
-        medians = cleaned[feature_columns].median(numeric_only=True)
-        cleaned[feature_columns] = cleaned[feature_columns].fillna(medians)
-        actions.append(
-            f"Filled missing numeric feature values in {len(missing_feature_columns)} column(s) with medians."
-        )
-
-    cleaned, engineered = engineer_curricular_features(cleaned)
-    if engineered:
-        actions.append(
-            f"Engineered {len(engineered)} curricular-unit feature(s): {', '.join(engineered)}."
-        )
-
-    cleaned, encoded_cols, dummy_count = one_hot_encode_categoricals(cleaned)
-    if encoded_cols:
-        actions.append(
-            f"One-hot encoded {len(encoded_cols)} categorical code column(s) "
-            f"into {dummy_count} indicator column(s)."
-        )
-
-    if not actions:
-        actions.append("No cleaning changes were required.")
-
+        actions.append(f"Removed {duplicates} duplicate row(s).")
+    if cleaned.isna().any().any():
+        actions.append("Preserved missing features for training-fold imputation.")
     return cleaned, actions
-
-
-def one_hot_encode_categoricals(df, columns=NOMINAL_CATEGORICAL_COLUMNS):
-    """Replace nominal category-code columns with 0/1 indicator columns.
-
-    A linear model reads 'Course = 171' as a large quantity; one-hot encoding
-    turns it into separate yes/no columns (Course_171, Course_17, ...) so the
-    codes are treated as unordered categories. Encoding the full dataset here
-    (before any train/test split) guarantees every consumer -- model.py,
-    evaluate.py, app.py -- sees an identical set of columns.
-
-    Returns (df, encoded_source_columns, total_indicator_columns).
-    """
-    present = [c for c in columns if c in df.columns]
-    if not present:
-        return df, [], 0
-
-    # Codes are integers; cast so dummy names read 'Course_171', not 'Course_171.0'.
-    df[present] = df[present].astype(int)
-
-    before = df.shape[1]
-    df = pd.get_dummies(df, columns=present, dtype=int)
-    dummy_count = df.shape[1] - (before - len(present))
-
-    return df, present, dummy_count
-
-
-def engineer_curricular_features(df):
-    """Derive relationship features from the per-semester curricular-unit columns.
-
-    The raw columns store enrolled/approved/grade as separate counts, but the
-    predictive signal lives in the *relationship* between them (e.g. passing 6
-    of 6 vs 6 of 12). Linear models can't recover a ratio from separate columns,
-    so we compute it explicitly. Returns (df, list_of_new_column_names).
-    """
-    engineered = []
-
-    ratio_specs = [
-        ("Curricular units 1st sem (approved)", "Curricular units 1st sem (enrolled)", "1st sem approval ratio"),
-        ("Curricular units 2nd sem (approved)", "Curricular units 2nd sem (enrolled)", "2nd sem approval ratio"),
-    ]
-    for approved_col, enrolled_col, new_col in ratio_specs:
-        if approved_col in df.columns and enrolled_col in df.columns:
-            # Guard divide-by-zero (student enrolled in nothing) -> ratio 0.
-            df[new_col] = (
-                df[approved_col] / df[enrolled_col].replace(0, np.nan)
-            ).fillna(0)
-            engineered.append(new_col)
-
-    grade_1st, grade_2nd = (
-        "Curricular units 1st sem (grade)",
-        "Curricular units 2nd sem (grade)",
-    )
-    if grade_1st in df.columns and grade_2nd in df.columns:
-        # Momentum between semesters: a sliding grade signals rising risk.
-        df["grade delta"] = df[grade_2nd] - df[grade_1st]
-        engineered.append("grade delta")
-
-    return df, engineered
 
 
 def class_imbalance_report(df):
     counts = df[TARGET_COLUMN].value_counts().reindex(CLASS_NAMES, fill_value=0)
-    percentages = (counts / counts.sum() * 100).round(2)
+    percentages = (counts / max(1, counts.sum()) * 100).round(2)
     minority_count = int(counts.min())
     majority_count = int(counts.max())
     majority_minority_ratio = (
@@ -231,6 +139,7 @@ def print_audit_report(audit_details):
     print(f"Raw dataset: {raw['rows']} rows x {raw['columns']} columns")
     print(f"Cleaned dataset: {cleaned['rows']} rows x {cleaned['columns']} columns")
     print(f"Duplicate rows before cleaning: {raw['duplicate_rows']}")
+    print(f"Missing cells before cleaning: {raw['missing_cells']}")
     print(f"Missing cells after cleaning: {cleaned['missing_cells']}")
 
     print("\nCleaning actions:")

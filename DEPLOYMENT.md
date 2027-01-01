@@ -1,59 +1,29 @@
-# Deployment Guide
+# Running the Streamlit demo
 
-This covers the "Deployment UI" item from our team meeting: getting `app.py`
-running behind a shareable link, in two ways. Neither option changes any
-existing project file - the app runs exactly as it does locally.
+## Docker Compose
 
-## Option A: Streamlit Community Cloud (fastest, free, public link)
+Start Docker and run these commands from the repository root.
 
-Best for sharing a live demo link in the presentation.
-
-1. Push this repo to GitHub (already done).
-2. Go to https://share.streamlit.io and sign in with GitHub.
-3. Click **New app**, pick this repo, branch `main`, and set the main file
-   path to `app.py`.
-4. Deploy. Streamlit Cloud installs `requirements.txt` automatically and
-   picks up `.streamlit/config.toml` for settings.
-5. Since the trained `.pkl` files aren't committed to git (by design, see
-   README), add this as the app's **"Advanced settings" > startup command**,
-   or simplest: keep `model.py`'s training step triggered automatically by
-   adding a one-time check in a `packages.txt`/build step. In practice,
-   the easiest fix is to run `python model.py` once via the Cloud app's
-   terminal (Manage app > Terminal) right after the first deploy, then
-   reboot the app.
-
-## Option B: Docker (portable, runs anywhere - a server, a teammate's machine, etc.)
-
-Best if we want a container we can hand off or deploy to any cloud host
-(Render, Railway, AWS, etc.) later.
-
-### Run locally with Docker Compose
-```bash
-docker compose up --build
+```sh
+docker compose up --build -d
+docker compose ps
+curl --fail http://localhost:8501/_stcore/health
 ```
-Then open http://localhost:8501
 
-### Or with plain Docker
-```bash
+Wait for the container to become healthy, then open [localhost:8501](http://localhost:8501). Compose publishes port 8501 on the host. For a loopback-only demo, use the single-container command below instead. Stop Compose with `docker compose down`.
+
+## Single container
+
+```sh
 docker build -t early-warnings-app .
-docker run -p 8501:8501 early-warnings-app
+docker run --rm -p 127.0.0.1:8501:8501 early-warnings-app
 ```
 
-The Dockerfile trains the models (`python model.py`) at build time, since
-the `.pkl` artifacts are gitignored - so the image is self-contained and
-works out of the box, no manual setup steps needed.
+The image installs pinned packages on Python 3.12, trains from the checked-in CSV and renders evaluation outputs before starting Streamlit. Only application files, dependencies, configuration and the CSV enter the build. Rebuild after changing code, dependencies or data. A clean build can be checked with `docker compose build --no-cache`.
 
-### Deploying the container to a free host (optional, for a public link)
-Any of these accept a Dockerfile directly and give a public URL:
-- [Render](https://render.com) - free tier, connect the GitHub repo, pick "Docker" as the environment.
-- [Railway](https://railway.app) - similar flow, auto-detects the Dockerfile.
+## Troubleshooting
 
-## Files added for this
-
-| File | Purpose |
-|---|---|
-| `Dockerfile` | Builds the app image, trains models at build time |
-| `.dockerignore` | Keeps the image lean (excludes `.git`, `plots/`, etc.) |
-| `docker-compose.yml` | One-command local run: `docker compose up --build` |
-| `.streamlit/config.toml` | Server + theme settings used by both Docker and Streamlit Cloud |
-| `DEPLOYMENT.md` | This file |
+- **Port occupied** — stop any previous local Streamlit process or map the single container to `127.0.0.1:8502:8501` and visit port 8502.
+- **Build or startup failure** — inspect the failing build step or run `docker compose logs app`. The health endpoint checks the server. Also exercise both prediction modes and inspect the model evaluation page.
+- **Missing or stale local artifacts** — in the same environment that will run Streamlit, execute `python model.py` followed by `python evaluate.py`. The app checks data, versions and artifact hashes. Only load trusted local joblib files. Checksums detect accidental mixing and do not authenticate downloaded models.
+- **Source-only hosting** — a checkout does not include generated models or charts. A host must support the two build steps before launching `streamlit run app.py`. No external hosting service is required.

@@ -222,3 +222,6 @@ plots/
 
 # Trained model artifacts (regenerable via model.py)
 *.pkl
+
+# Reproducible training and evaluation outputs
+/artifacts/
