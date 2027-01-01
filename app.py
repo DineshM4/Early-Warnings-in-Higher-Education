@@ -187,7 +187,7 @@ else:
             try:
                 probabilities = pipeline.predict_proba(sample)[0]
             except ValueError as exc:
-                st.error(f"Check the inputs. {exc}. Approvals cannot exceed enrollments.")
+                st.error(f"Check the inputs. {exc}.")
             else:
                 outcome = CLASS_NAMES[probabilities.argmax()]
                 st.subheader(f"Predicted outcome · {outcome}")

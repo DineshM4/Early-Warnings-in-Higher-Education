@@ -17,5 +17,5 @@ def students():
     for term in ("1st", "2nd"):
         X[unit(term, "grade")] = y * 5.0 + rng.uniform(1, 6, size=n)
         X[unit(term, "enrolled")] = 6.0
-        X[unit(term, "approved")] = y * 2.0 + rng.integers(0, 3, size=n)
+        X[unit(term, "approved")] = y * 2.0 + rng.integers(1, 3, size=n)
     return X, y

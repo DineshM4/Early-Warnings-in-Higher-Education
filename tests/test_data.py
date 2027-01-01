@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from data_quality import DATA_PATH, clean_data, load_clean_data
+from data_quality import DATA_PATH, clean_data, load_clean_data, load_raw_data
 from features import raw_columns
 from model import digest, folds_for, load, positions_digest
 
@@ -26,6 +26,16 @@ def test_repository_data_and_historical_split():
     for train, valid in folds:
         assert not set(train) & set(valid)
         assert set(y.iloc[valid]) == {0, 1, 2}
+
+
+def test_csv_header_is_checked_before_pandas_renames_duplicates(tmp_path):
+    path = tmp_path / "sample.csv"
+    for header in ('Course;Course', 'Course;" Course\t"'):
+        path.write_text(f"{header};Target\n12345;171;Graduate\n", encoding="utf-8-sig")
+        with pytest.raises(ValueError, match="Duplicate"):
+            load_raw_data(path)
+    path.write_text('"Course;code";Course;Target\n1;171;Graduate\n')
+    assert load_raw_data(path).columns.tolist() == ["Course;code", "Course", "Target"]
 
 
 def test_cleanup_is_row_local():

@@ -7,17 +7,32 @@ TARGET_COLUMN = "Target"
 TARGET_MAP = {"Dropout": 0, "Enrolled": 1, "Graduate": 2}
 CLASS_NAMES = list(TARGET_MAP.keys())
 
+
+def normalized_headers(columns):
+    headers = [str(c).strip() for c in columns]
+    if len(set(headers)) != len(headers):
+        raise ValueError("Duplicate columns after stripping whitespace")
+    return headers
+
+
 def load_raw_data(path=DATA_PATH):
-    return pd.read_csv(path, sep=";", encoding="utf-8-sig")
+    # Read the header as data before pandas can rename duplicates to e.g. Course.1.
+    options = {"sep": ";", "encoding": "utf-8-sig"}
+    start = path.tell() if hasattr(path, "tell") else None
+    header = pd.read_csv(
+        path, **options, header=None, nrows=1, dtype=str, na_filter=False
+    )
+    if start is not None:
+        path.seek(start)
+    normalized_headers(header.iloc[0])
+    return pd.read_csv(path, **options)
 
 
 def clean_data(df):
     """Only row-local normalization and duplicate removal. Leave nulls for fitting."""
     cleaned = df.copy()
     actions = []
-    headers = [str(c).strip() for c in cleaned.columns]
-    if len(set(headers)) != len(headers):
-        raise ValueError("Duplicate columns after stripping whitespace")
+    headers = normalized_headers(cleaned.columns)
     if list(cleaned.columns) != headers:
         actions.append("Removed whitespace from column names.")
     cleaned.columns = headers

@@ -23,12 +23,17 @@ def test_sample_edits_modes_and_missing_artifacts(tmp_path, monkeypatch, student
             path = output / f"{key}.joblib"
             joblib.dump(pipeline, path)
             manifest["models"][key] = {
+                "recipe": "H", "settings": recipes(mode)["H"]._asdict(),
+                "estimator": pipeline[-1].get_params(),
                 "sha256": digest(path), "features": list(pipeline[:-1].get_feature_names_out())
             }
     write_json(output / "manifest.json", manifest)
     app = AppTest.from_file(str(root / "app.py"), default_timeout=30).run()
     app.sidebar.selectbox[0].select("Risk Predictor").run()
     assert app.radio[0].value == "early"
+    app.number_input[2].set_value(20.0).run()
+    app.button[0].click().run()
+    assert "grade" in app.error[0].value and not app.metric
     app.number_input[0].set_value(689).run()
     assert app.number_input[1].value > 60
     app.number_input[0].set_value(1).run()

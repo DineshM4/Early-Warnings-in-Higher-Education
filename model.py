@@ -28,6 +28,7 @@ SEED = 42
 FAMILIES = {"lr": "Logistic Regression", "dt": "Decision Tree"}
 LABELS = list(range(len(CLASS_NAMES)))
 ARTIFACTS = Path("artifacts")
+CANDIDATES = ("H", "I")
 
 
 class Recipe(NamedTuple):
@@ -162,7 +163,7 @@ def select_recipe(early_runs):
         return (summary["macro_f1"]["mean"], summary["dropout_recall"]["mean"],
                 candidate == "I")
 
-    return max(("H", "I"), key=key)
+    return max(CANDIDATES, key=key)
 
 
 def digest(path):
@@ -205,13 +206,31 @@ def checked_file(directory, name, expected):
     return path
 
 
+def step_types(pipeline):
+    return [(name, type(step)) for name, step in pipeline.steps]
+
+
 def load_pipeline(directory, key, manifest):
     # Only load artifacts produced locally. Checksums detect accidental mixing.
     info = manifest["models"][key]
     pipeline = joblib.load(checked_file(directory, f"{key}.joblib", info["sha256"]))
-    if (pipeline.classes_.tolist() != LABELS or
-            list(pipeline[:-1].get_feature_names_out()) != info["features"] or
-            pipeline[0].mode != key.split("_")[0]):
+    mode, family = key.split("_")
+    if info["recipe"] not in CANDIDATES:
+        raise ValueError("Invalid selected recipe in manifest")
+    recipe = recipes(mode)[info["recipe"]]
+    expected = build_pipeline(mode, family, recipe)
+    if (
+        info["settings"] != recipe._asdict()
+        or not isinstance(pipeline, Pipeline)
+        or step_types(pipeline) != step_types(expected)
+        or pipeline[-1].get_params() != info["estimator"]
+        or info["estimator"] != expected[-1].get_params()
+        or pipeline[0].get_params() != expected[0].get_params()
+        or [(name, cols) for name, _, cols in pipeline["preprocess"].transformers_]
+        != [(name, cols) for name, _, cols in expected["preprocess"].transformers]
+        or pipeline.classes_.tolist() != LABELS
+        or list(pipeline[:-1].get_feature_names_out()) != info["features"]
+    ):
         raise ValueError("Pipeline and manifest disagree")
     return pipeline
 

@@ -94,11 +94,19 @@ class CurricularFeatures(TransformerMixin, BaseEstimator):
             counts = frame[[unit(term, field) for field in COUNTS]]
             approved = frame[unit(term, "approved")]
             enrolled = frame[unit(term, "enrolled")]
-            if ((counts < 0) | (counts % 1 > 0)).any().any() or (approved > enrolled).any():
-                raise ValueError(f"Invalid {term} semester counts")
-            grades = frame[unit(term, "grade")].dropna()
-            if not grades.between(0, 20).all():
+            if ((counts < 0) | (counts % 1 > 0)).any().any():
+                raise ValueError(f"Invalid {term} semester counts. Use nonnegative whole numbers")
+            if (approved > enrolled).any():
+                raise ValueError(f"Invalid {term} semester counts. Approvals cannot exceed enrollments")
+            grades = frame[unit(term, "grade")]
+            if not grades.dropna().between(0, 20).all():
                 raise ValueError("Grades must be between 0 and 20")
+            # In this dataset a zero grade denotes no approved units. Preserve
+            # unknown operands for imputation instead of treating them as zero.
+            if (grades.gt(0) & (enrolled.eq(0) | approved.eq(0))).any():
+                raise ValueError(f"A positive {term} semester grade requires enrolled and approved units")
+            if (grades.eq(0) & approved.gt(0)).any():
+                raise ValueError(f"Approved {term} semester units require a positive grade")
             if self.ratios:
                 # 0/0 means no enrolled units. Missing operands remain missing.
                 ratio = approved / enrolled.replace(0, np.nan)
