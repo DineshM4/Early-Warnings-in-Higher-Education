@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!data/
+!data/data.csv
+!app.py
+!evaluate.py
+!features.py
+!model.py
+!data_quality.py
+!audit_data.py
+!.streamlit/
+!.streamlit/config.toml
